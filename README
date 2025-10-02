@@ -1,0 +1,91 @@
+Сначала мы создаём сервер на Express с TypeScript. 
+Настраиваем Sequelize для работы с PostgreSQL:
+
+const sequelize = new Sequelize({
+    dialect: 'postgres',
+    host: process.env.DB_HOST,
+    port: Number(process.env.DB_PORT),
+    username: process.env.DB_USER,
+    password: process.env.DB_PASS,
+    database: process.env.DB_NAME,
+});
+
+Дальше создаём модели — User, Post, File:
+
+const User = sequelize.define('User', {
+    email: { type: DataTypes.STRING, unique: true },
+    passwordHash: DataTypes.STRING
+});
+
+const Post = sequelize.define('Post', {
+    title: DataTypes.STRING,
+    content: DataTypes.TEXT
+});
+
+const File = sequelize.define('File', {
+    path: DataTypes.STRING,
+    userId: DataTypes.INTEGER
+});
+
+Регистрация пользователя идёт через контроллер:
+
+async function register(req, res) {
+    const { email, password } = req.body;
+    const salt = await bcrypt.genSalt(10);
+    const hash = await bcrypt.hash(password, salt);
+    const user = await User.create({ email, passwordHash: hash });
+    const token = jwt.sign({ id: user.id }, process.env.JWT_SECRET);
+    res.json({ user, token });
+}
+
+Авторизация проверяет пароль и выдаёт JWT:
+
+async function login(req, res) {
+    const { email, password } = req.body;
+    const user = await User.findOne({ where: { email } });
+    if (!user) return res.status(401).json({ error: 'User not found' });
+    const valid = await bcrypt.compare(password, user.passwordHash);
+    if (!valid) return res.status(401).json({ error: 'Wrong password' });
+    const token = jwt.sign({ id: user.id }, process.env.JWT_SECRET);
+    res.json({ user, token });
+}
+
+REST API для постов: create, read, update, delete:
+
+app.get('/posts', async (req, res) => {
+    const posts = await Post.findAll();
+    res.json(posts);
+});
+
+app.post('/posts', authMiddleware, async (req, res) => {
+    const post = await Post.create({ ...req.body, userId: req.user.id });
+    io.emit('post_created', post);
+    res.json(post);
+});
+
+Загрузка файлов через multer:
+
+const upload = multer({ dest: 'uploads/' });
+
+app.post('/upload', authMiddleware, upload.single('file'), async (req, res) => {
+    const file = await File.create({ path: req.file.path, userId: req.user.id });
+    io.emit('file_uploaded', file);
+    res.json(file);
+});
+
+WebSocket для уведомлений:
+
+io.on('connection', socket => {
+    console.log('New client connected');
+    socket.on('disconnect', () => console.log('Client disconnected'));
+});
+
+Всё запускается через Docker. Есть docker-compose:
+
+- Сервис db с Postgres
+- Сервис server с нашим приложением
+- ENV переменные для конфигурации
+- Volumes для хранения файлов и данных БД
+
+В целом, мы получаем полностью типизированный, продакшн-ready сервер,
+который умеет авторизацию, REST API, WebSockets и работу с файлами.
